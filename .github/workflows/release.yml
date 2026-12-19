@@ -1,0 +1,40 @@
+# Pushing a tag like v1.0.0 builds VocalCoach.exe and publishes it as a release.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements-build.txt
+      - name: Build
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name VocalCoach --icon icon.ico "Vocal Coach.pyw"
+          (cd dist && sha256sum VocalCoach.exe > VocalCoach.exe.sha256)
+      - name: The exe opens its window and stays open
+        shell: pwsh
+        run: |
+          $null = Start-Process dist\VocalCoach.exe -PassThru
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 1
+            if (Get-Process VocalCoach -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq 'Vocal Coach') { break }
+          }
+          Start-Sleep 5
+          if (-not (Get-Process VocalCoach -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq 'Vocal Coach')) { throw "no window" }
+          Stop-Process -Name VocalCoach -Force
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/VocalCoach.exe dist/VocalCoach.exe.sha256 \
+            --verify-tag --title "Vocal Coach ${GITHUB_REF_NAME#v}" --notes-file RELEASE_NOTES.md
