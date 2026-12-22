@@ -1,6 +1,5 @@
 """Live tab: what note am I singing, how steady is it."""
 import time
-from collections import deque
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
@@ -9,7 +8,7 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QProgress
 
 from .audio_io import synth_note
 from .notes import note_name
-from .widgets import NoteDisplay, PianoRoll
+from .widgets import NoteDisplay, PianoRoll, PitchSmoother, SmoothingSlider
 
 
 def card():
@@ -30,6 +29,7 @@ class LiveTab(QWidget):
         left.setSpacing(10)
         self.note = NoteDisplay()
         left.addWidget(self.note, 3)
+        left.addWidget(SmoothingSlider(store))
 
         trow = QHBoxLayout()
         trow.addWidget(QLabel('Aim for:'))
@@ -93,7 +93,7 @@ class LiveTab(QWidget):
 
         self._last_voiced = 0.0
         self._tip_time = 0.0
-        self._recent = deque(maxlen=18)
+        self.smoother = PitchSmoother(store)
         self._set_tip('Sing a relaxed "ah" or "oo". The big letter is the note you\'re on, the needle '
                       'shows if you\'re a little high or low, and the graph draws your pitch over time.')
         engine.frames.connect(self.on_frames)
@@ -122,18 +122,11 @@ class LiveTab(QWidget):
         self.roll.add_points(fr['wall'], midi, e)
         v = np.nonzero(~np.isnan(midi))[0]
         now = time.perf_counter()
-        for i in range(len(midi)):
-            if midi[i] != midi[i]:
-                self._recent.clear()
-            else:
-                self._recent.append(midi[i])
-        if len(v):
-            i = v[-1]
-            # average ~180 ms so vibrato doesn't make the needle swing wildly
-            r = np.asarray(self._recent)
-            if len(r):
-                r = r[np.abs(r - r[-1]) < 1.0]
-            m = float(r.mean()) if len(r) else float(midi[i])
+        dt = self.engine.hop / max(self.engine.mic.sr, 1)
+        for x in midi:
+            self.smoother.push(x, dt)
+        if len(v) and self.smoother.value is not None:
+            m = self.smoother.value
             self.note.set_pitch(m, 440.0 * 2 ** ((m - 69) / 12) * self.store.settings.get('a4', 440.0) / 440.0)
             self._last_voiced = now
         elif now - self._last_voiced > 0.35:

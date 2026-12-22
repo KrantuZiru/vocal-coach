@@ -4,7 +4,7 @@ import math
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QToolTip, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QToolTip, QWidget
 
 from .notes import NOTE_NAMES, is_black, note_name
 from .theme import T
@@ -36,6 +36,81 @@ def font(px, bold=False):
     f.setPixelSize(max(1, int(px)))
     f.setBold(bold)
     return f
+
+
+def smoothing_tau(v):
+    """Slider 0..100 -> time constant in seconds: 0 is nearly raw (15 ms), 100 is very calm (0.6 s)."""
+    return 0.015 * 40 ** (max(0.0, min(100.0, float(v))) / 100.0)
+
+
+class PitchSmoother:
+    """Calms the needle without lagging behind real note changes: small wobbles are averaged
+    away, but a jump of more than a semitone that lasts ~40 ms snaps straight to the new note."""
+
+    def __init__(self, store):
+        self.store = store
+        self.reset()
+
+    def reset(self):
+        self.value = None
+        self._far = 0
+        self._gap = 0.0
+
+    def push(self, m, dt):
+        if m != m:
+            self._gap += dt
+            if self._gap > 0.12:
+                self.reset()
+            return self.value
+        self._gap = 0.0
+        if self.value is None:
+            self.value = float(m)
+        elif abs(m - self.value) > 1.0:
+            self._far += 1
+            if self._far * dt >= 0.04:
+                self.value, self._far = float(m), 0
+        else:
+            self._far = 0
+            tau = smoothing_tau(self.store.settings.get('smoothing', 60))
+            self.value += (1.0 - math.exp(-dt / tau)) * (m - self.value)
+        return self.value
+
+
+class SmoothingSlider(QWidget):
+    """'Needle smoothing' slider; every copy edits the same setting."""
+
+    def __init__(self, store, parent=None):
+        super().__init__(parent)
+        self.store = store
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(QLabel('Needle smoothing'))
+        lo = QLabel('Fast')
+        lo.setObjectName('dim')
+        h.addWidget(lo)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(0, 100)
+        self.slider.setToolTip('Slide right if the needle jumps around too much to read, left if it '
+                               'feels slow to follow you')
+        h.addWidget(self.slider, 1)
+        hi = QLabel('Calm')
+        hi.setObjectName('dim')
+        h.addWidget(hi)
+        self.slider.valueChanged.connect(self._changed)
+        self.sync()
+
+    def sync(self):
+        self.slider.blockSignals(True)
+        self.slider.setValue(int(self.store.settings.get('smoothing', 60)))
+        self.slider.blockSignals(False)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self.sync()
+
+    def _changed(self, v):
+        self.store.settings['smoothing'] = int(v)
+        self.store.dirty = True
 
 
 class NoteDisplay(QWidget):

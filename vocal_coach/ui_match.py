@@ -1,7 +1,6 @@
 """Match a note: click a key, hear a sustained tone, sing until you lock onto it."""
 import random
 import time
-from collections import deque
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
@@ -11,7 +10,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel
 
 from .notes import is_black, midi_to_hz, note_name, range_summary
 from .theme import T
-from .widgets import BAD, GOOD, OK, NoteDisplay, PianoRoll, err_color, font, mix
+from .widgets import (BAD, GOOD, OK, NoteDisplay, PianoRoll, PitchSmoother, SmoothingSlider, err_color,
+                      font, mix)
 
 HOLD_TIMES = [('1 second', 1.0), ('2 seconds', 2.0), ('3 seconds', 3.0), ('5 seconds', 5.0)]
 TOLERANCES = [('Relaxed (±35¢)', 35.0), ('Normal (±25¢)', 25.0), ('Strict (±15¢)', 15.0)]
@@ -180,6 +180,7 @@ class MatchTab(QWidget):
         left.setSpacing(10)
         self.note = NoteDisplay()
         left.addWidget(self.note, 3)
+        left.addWidget(SmoothingSlider(store))
         c = QFrame()
         c.setObjectName('card')
         cl = QVBoxLayout(c)
@@ -223,7 +224,7 @@ class MatchTab(QWidget):
         self.matched_count = 0
         self.tries = 0
         self._started = 0.0
-        self._recent = deque(maxlen=18)
+        self.smoother = PitchSmoother(store)
         self._last_voiced = 0.0
         self.mem_timer = QTimer(self)
         self.mem_timer.setSingleShot(True)
@@ -334,15 +335,15 @@ class MatchTab(QWidget):
         dt = self.engine.hop / max(self.engine.mic.sr, 1)
         tol = float(self.tol.currentData())
         need = float(self.hold_need.currentData())
-        for m in midi:
-            if m != m:
-                self._recent.clear()
+        for x in midi:
+            # score the smoothed pitch, so the bar fills exactly when the needle reads in tune
+            m = self.smoother.push(x, dt)
+            if x != x or m is None:
                 self.silent_for += dt
                 if self.silent_for > 0.3:
                     self.held = 0.0
                 continue
             self.silent_for = 0.0
-            self._recent.append(m)
             if self.target is None or self.done:
                 continue
             if abs(self._err(m)) <= tol:
@@ -355,10 +356,8 @@ class MatchTab(QWidget):
             self.best = max(self.best, self.held)
         now = time.perf_counter()
         v = np.nonzero(~np.isnan(midi))[0]
-        if len(v):
-            r = np.asarray(self._recent)
-            r = r[np.abs(r - r[-1]) < 1.0] if len(r) else r
-            mm = float(r.mean()) if len(r) else float(midi[v[-1]])
+        if len(v) and self.smoother.value is not None:
+            mm = self.smoother.value
             self.note.set_pitch(mm, midi_to_hz(mm, self.store.settings.get('a4', 440.0)))
             self._last_voiced = now
             err = self._err(mm) if self.target is not None else 0.0

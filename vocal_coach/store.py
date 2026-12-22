@@ -17,6 +17,7 @@ DEFAULT_SETTINGS = {
     'noise_gate_db': -48.0,
     'latency_offset_ms': 0,
     'a4': 440.0,
+    'smoothing': 60,
     'track_range': True,
     'applio_dir': DEFAULT_APPLIO if os.path.isdir(DEFAULT_APPLIO) else '',
 }
